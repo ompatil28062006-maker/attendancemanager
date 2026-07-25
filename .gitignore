@@ -1,0 +1,27 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Local configuration files
+.env
+.env.local
+.env.development
+.env.staging
+.env.production
+
+# Scratch / temporary results
+scratch/
+result.json
+
+# IDE settings
+.vscode/
+.idea/
+.gemini/
