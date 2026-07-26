@@ -21,7 +21,7 @@ except ImportError:
 app = FastAPI(
     title="Attendance Manager Backend",
     description="Backend to retrieve, parse, merge, and filter student attendance data using Supabase.",
-    version="2.0.0"
+    version="2.1.0"
 )
 
 # Enable CORS
@@ -148,7 +148,9 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
     # Find the header row
     prn_idx = -1
     attendance_idx = -1
+    overall_idx = -1
     start_data_idx = -1
+    subjects = []
 
     for i, row in enumerate(all_rows):
         cleaned_row = [re.sub(r'\s+', ' ', str(cell).strip().lower()) if cell is not None else "" for cell in row]
@@ -166,16 +168,15 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
             
             if is_double_header:
                 # Double header case
-                overall_idx = -1
                 for idx, cell_str in enumerate(cleaned_row):
-                    if 'overall' in cell_str or 'attendance' in cell_str:
+                    if 'overall' in cell_str:
                         overall_idx = idx
                         break
                 
                 if overall_idx != -1:
                     next_row_cleaned = [re.sub(r'\s+', ' ', str(cell).strip().lower()) if cell is not None else "" for cell in all_rows[i+1]]
                     for idx in range(overall_idx, len(next_row_cleaned)):
-                        if '%' in next_row_cleaned[idx] or 'attendance' in next_row_cleaned[idx] or 'percent' in next_row_cleaned[idx]:
+                        if '%' in next_row_cleaned[idx] or 'attendance' in next_row_cleaned[idx]:
                             attendance_idx = idx
                             break
                 
@@ -185,6 +186,17 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
                         if '%' in cell_str or 'attendance' in cell_str:
                             attendance_idx = idx
                             break
+                            
+                # Collect subjects from Row 0
+                for idx, cell in enumerate(row):
+                    if cell is not None:
+                        cell_cleaned = re.sub(r'\s+', ' ', str(cell).strip())
+                        cell_lower = cell_cleaned.lower()
+                        if cell_lower not in ['', 'prn', 'student name', 'overall']:
+                            subjects.append({
+                                "name": cell_cleaned,
+                                "start_idx": idx
+                            })
                             
                 start_data_idx = i + 2
             else:
@@ -204,10 +216,20 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
             detail="Could not locate standard table headers containing 'PRN' and 'Attendance / %' in the PDF."
         )
 
+    # Map column offsets
+    if overall_idx != -1:
+        overall_total_idx = overall_idx
+        overall_attended_idx = overall_idx + 1
+        overall_percent_idx = overall_idx + 2
+    else:
+        overall_total_idx = -1
+        overall_attended_idx = -1
+        overall_percent_idx = attendance_idx
+
     # Process data rows
     parsed_data = []
     for row in all_rows[start_data_idx:]:
-        if len(row) < max(prn_idx, attendance_idx) + 1:
+        if len(row) < max(prn_idx, overall_percent_idx) + 1:
             continue
         
         # Skip repeated header rows or labels
@@ -215,13 +237,12 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
         if cell_prn == 'prn' or 'student name' in cell_prn or not cell_prn or cell_prn == 'none':
             continue
             
-        cell_att_str = str(row[attendance_idx]).strip().lower() if row[attendance_idx] is not None else ""
+        cell_att_str = str(row[overall_percent_idx]).strip().lower() if row[overall_percent_idx] is not None else ""
         if cell_att_str == '%' or 'attendance' in cell_att_str or 'total' in cell_att_str or 'attended' in cell_att_str:
             continue
         
         raw_prn = row[prn_idx]
-        raw_att = row[attendance_idx]
-        if raw_prn is None or raw_att is None:
+        if raw_prn is None:
             continue
 
         # Normalize PRN
@@ -232,22 +253,66 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
         if not prn_str or prn_str.lower() == 'none':
             continue
 
-        # Clean and parse Attendance
-        att_str = str(raw_att).strip().replace('%', '')
+        # Clean and parse overall metrics
         try:
-            attendance_val = float(att_str)
-        except ValueError:
-            # Skip invalid/blank attendance rows instead of crashing
+            overall_total = int(float(str(row[overall_total_idx]).strip())) if overall_total_idx != -1 and row[overall_total_idx] is not None else None
+        except (ValueError, TypeError):
+            overall_total = None
+            
+        try:
+            overall_attended = int(float(str(row[overall_attended_idx]).strip())) if overall_attended_idx != -1 and row[overall_attended_idx] is not None else None
+        except (ValueError, TypeError):
+            overall_attended = None
+            
+        try:
+            overall_percent = float(str(row[overall_percent_idx]).strip().replace('%', '')) if row[overall_percent_idx] is not None else None
+        except (ValueError, TypeError):
             continue
+
+        if overall_percent is None:
+            continue
+        
+        # Parse subject breakdown
+        subject_breakdown = {}
+        for sub in subjects:
+            s_idx = sub["start_idx"]
+            if len(row) > s_idx + 2:
+                raw_tot = row[s_idx]
+                raw_att = row[s_idx+1]
+                raw_pct = row[s_idx+2]
+                
+                try:
+                    sub_tot = int(float(str(raw_tot).strip())) if raw_tot is not None else None
+                except (ValueError, TypeError):
+                    sub_tot = None
+                    
+                try:
+                    sub_att = int(float(str(raw_att).strip())) if raw_att is not None else None
+                except (ValueError, TypeError):
+                    sub_att = None
+                    
+                try:
+                    sub_pct = float(str(raw_pct).strip().replace('%', '')) if raw_pct is not None else None
+                except (ValueError, TypeError):
+                    sub_pct = None
+                    
+                subject_breakdown[sub["name"]] = {
+                    "total": sub_tot,
+                    "attended": sub_att,
+                    "percentage": sub_pct
+                }
         
         parsed_data.append({
             "PRN": prn_str,
-            "Attendance": attendance_val
+            "overall_total": overall_total,
+            "overall_attended": overall_attended,
+            "overall_percent": overall_percent,
+            "subject_breakdown": subject_breakdown
         })
 
     df_attendance = pd.DataFrame(parsed_data)
     if df_attendance.empty:
-        df_attendance = pd.DataFrame(columns=["PRN", "Attendance"])
+        df_attendance = pd.DataFrame(columns=["PRN", "overall_total", "overall_attended", "overall_percent", "subject_breakdown"])
         
     return df_attendance
 
@@ -271,12 +336,6 @@ def clean_string(val: Any) -> str:
     if pd.isna(val):
         return ""
     return str(val).strip()
-
-@app.get("/")
-@app.get("/api/health")
-def health_check():
-    """Simple health check endpoint."""
-    return {"status": "ok"}
 
 @app.post("/api/parse-details")
 def parse_details(req: ParseDetailsRequest):
@@ -327,25 +386,25 @@ def parse_details(req: ParseDetailsRequest):
         if not prn_norm:
             continue
         
-        student_name = clean_string(row["Student Name"])
-        student_mobile = clean_mobile(row["Student Mobile Number"])
-        father_mobile = clean_mobile(row["Father Mobile Number"])
+        name = clean_string(row["Student Name"])
+        student_phone = clean_mobile(row["Student Mobile Number"])
+        father_phone = clean_mobile(row["Father Mobile Number"])
         student_email = clean_string(row["Student Email ID"])
 
         rows.append({
             "prn": prn_norm,
-            "student_name": student_name,
-            "student_mobile_number": student_mobile,
-            "father_mobile_number": father_mobile,
+            "name": name,
+            "student_phone": student_phone,
+            "father_phone": father_phone,
             "student_email_id": student_email,
             "batch_id": req.batch_id
         })
         
         response_students.append({
             "prn": prn_norm,
-            "student_name": student_name,
-            "student_mobile_number": student_mobile,
-            "father_mobile_number": father_mobile,
+            "name": name,
+            "student_phone": student_phone,
+            "father_phone": father_phone,
             "student_email_id": student_email
         })
 
@@ -425,7 +484,7 @@ def parse_attendance(req: ParseAttendanceRequest):
 
     # 3. Retrieve student metadata from database
     pdf_prns = [normalize_prn(p) for p in df_attendance['PRN'].tolist() if normalize_prn(p)]
-    pdf_prns = list(set(pdf_prns)) # Deduplicate
+    pdf_prns = list(set(pdf_prns))
 
     try:
         db_response = client.table("students_master").select("*").in_("prn", pdf_prns).execute()
@@ -450,16 +509,16 @@ def parse_attendance(req: ParseAttendanceRequest):
         # Merge
         merged = pd.merge(df_details, df_attendance, on='PRN_norm', how='inner')
     else:
-        merged = pd.DataFrame(columns=["prn", "student_name", "student_mobile_number", "father_mobile_number", "student_email_id", "Attendance", "PRN_norm"])
+        merged = pd.DataFrame(columns=["prn", "name", "student_phone", "father_phone", "student_email_id", "overall_total", "overall_attended", "overall_percent", "subject_breakdown", "PRN_norm"])
 
-    # Unmatched PRNs (present in PDF but missing in details DB)
+    # Unmatched PRNs
     pdf_prn_set = set(pdf_prns)
     matched_prn_set = set(merged['PRN_norm'].tolist()) if not merged.empty else set()
     unmatched_prns = list(pdf_prn_set - matched_prn_set)
 
     # Filter below threshold
     if not merged.empty:
-        filtered = merged[merged['Attendance'] < req.threshold]
+        filtered = merged[merged['overall_percent'] < req.threshold]
     else:
         filtered = pd.DataFrame(columns=merged.columns)
 
@@ -467,29 +526,45 @@ def parse_attendance(req: ParseAttendanceRequest):
     response_students = []
     for _, row in filtered.iterrows():
         prn_norm = row['prn']
-        student_name = row['student_name']
-        student_mobile = clean_mobile(row.get('student_mobile_number'))
-        father_mobile = clean_mobile(row.get('father_mobile_number'))
+        name = row['name']
+        student_phone = clean_mobile(row.get('student_phone'))
+        father_phone = clean_mobile(row.get('father_phone'))
         student_email = clean_string(row.get('student_email_id'))
-        attendance_percentage = float(row['Attendance'])
+        
+        overall_total = row.get('overall_total')
+        overall_attended = row.get('overall_attended')
+        overall_percent = float(row['overall_percent'])
+        subject_breakdown = row.get('subject_breakdown')
+
+        # Convert NaN values to None for clean database insertion
+        overall_total_val = int(overall_total) if pd.notna(overall_total) else None
+        overall_attended_val = int(overall_attended) if pd.notna(overall_attended) else None
 
         session_rows.append({
             "session_id": req.session_id,
             "prn": prn_norm,
-            "student_name": student_name,
-            "student_mobile_number": student_mobile,
-            "father_mobile_number": father_mobile,
+            "name": name,
+            "student_phone": student_phone,
+            "father_phone": father_phone,
             "student_email_id": student_email,
-            "attendance_percentage": attendance_percentage
+            "overall_total": overall_total_val,
+            "overall_attended": overall_attended_val,
+            "overall_percent": overall_percent,
+            "subject_breakdown": subject_breakdown,
+            "status": "pending",
+            "remark": None
         })
 
         response_students.append({
             "prn": prn_norm,
-            "student_name": student_name,
-            "student_mobile_number": student_mobile,
-            "father_mobile_number": father_mobile,
+            "name": name,
+            "student_phone": student_phone,
+            "father_phone": father_phone,
             "student_email_id": student_email,
-            "attendance_percentage": attendance_percentage
+            "overall_total": overall_total_val,
+            "overall_attended": overall_attended_val,
+            "overall_percent": overall_percent,
+            "subject_breakdown": subject_breakdown
         })
 
     if session_rows:
