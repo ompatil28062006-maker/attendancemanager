@@ -389,15 +389,14 @@ def parse_details(req: ParseDetailsRequest):
         name = clean_string(row["Student Name"])
         student_phone = clean_mobile(row["Student Mobile Number"])
         father_phone = clean_mobile(row["Father Mobile Number"])
-        student_email = clean_string(row["Student Email ID"])
+        email = clean_string(row["Student Email ID"])
 
         rows.append({
             "prn": prn_norm,
             "name": name,
             "student_phone": student_phone,
             "father_phone": father_phone,
-            "student_email_id": student_email,
-            "batch_id": req.batch_id
+            "email": email
         })
         
         response_students.append({
@@ -405,7 +404,7 @@ def parse_details(req: ParseDetailsRequest):
             "name": name,
             "student_phone": student_phone,
             "father_phone": father_phone,
-            "student_email_id": student_email
+            "email": email
         })
 
     if rows:
@@ -442,6 +441,28 @@ def parse_attendance(req: ParseAttendanceRequest):
         return JSONResponse(
             status_code=he.status_code,
             content={"success": False, "error_code": "CONFIG_ERROR", "message": he.detail}
+        )
+
+    # Validate session exists in DB
+    try:
+        session_check = client.table("sessions").select("id").eq("id", req.session_id).execute()
+        if not session_check.data:
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content={
+                    "success": False,
+                    "error_code": "SESSION_NOT_FOUND",
+                    "message": "No session exists with this ID. Create a session row first before uploading attendance."
+                }
+            )
+    except Exception as e:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "success": False,
+                "error_code": "DATABASE_QUERY_FAILED",
+                "message": f"Failed to validate session in 'sessions' table: {str(e)}"
+            }
         )
 
     # 1. Download
@@ -509,7 +530,7 @@ def parse_attendance(req: ParseAttendanceRequest):
         # Merge
         merged = pd.merge(df_details, df_attendance, on='PRN_norm', how='inner')
     else:
-        merged = pd.DataFrame(columns=["prn", "name", "student_phone", "father_phone", "student_email_id", "overall_total", "overall_attended", "overall_percent", "subject_breakdown", "PRN_norm"])
+        merged = pd.DataFrame(columns=["prn", "name", "student_phone", "father_phone", "email", "overall_total", "overall_attended", "overall_percent", "subject_breakdown", "PRN_norm"])
 
     # Unmatched PRNs
     pdf_prn_set = set(pdf_prns)
@@ -529,7 +550,7 @@ def parse_attendance(req: ParseAttendanceRequest):
         name = row['name']
         student_phone = clean_mobile(row.get('student_phone'))
         father_phone = clean_mobile(row.get('father_phone'))
-        student_email = clean_string(row.get('student_email_id'))
+        email = clean_string(row.get('email'))
         
         overall_total = row.get('overall_total')
         overall_attended = row.get('overall_attended')
@@ -556,7 +577,7 @@ def parse_attendance(req: ParseAttendanceRequest):
             "name": name,
             "student_phone": student_phone,
             "father_phone": father_phone,
-            "student_email_id": student_email,
+            "email": email,
             "overall_total": overall_total_val,
             "overall_attended": overall_attended_val,
             "overall_percent": overall_percent,
