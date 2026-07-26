@@ -37,11 +37,13 @@ app.add_middleware(
 class ParseDetailsRequest(BaseModel):
     batch_id: str
     storage_path: str
+    classroom_id: str
 
 class ParseAttendanceRequest(BaseModel):
     session_id: str
     batch_id: str
     storage_path: str
+    classroom_id: str
     threshold: float = Field(default=75.0)
 
 def get_supabase_client():
@@ -396,7 +398,8 @@ def parse_details(req: ParseDetailsRequest):
             "name": name,
             "student_phone": student_phone,
             "father_phone": father_phone,
-            "email": email
+            "email": email,
+            "classroom_id": req.classroom_id
         })
         
         response_students.append({
@@ -409,7 +412,7 @@ def parse_details(req: ParseDetailsRequest):
 
     if rows:
         try:
-            client.table("students_master").upsert(rows, on_conflict="prn").execute()
+            client.table("students_master").upsert(rows).execute()
         except Exception as e:
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -508,7 +511,7 @@ def parse_attendance(req: ParseAttendanceRequest):
     pdf_prns = list(set(pdf_prns))
 
     try:
-        db_response = client.table("students_master").select("*").in_("prn", pdf_prns).execute()
+        db_response = client.table("students_master").select("*").eq("classroom_id", req.classroom_id).in_("prn", pdf_prns).execute()
         students_master_rows = db_response.data
     except Exception as e:
         return JSONResponse(
