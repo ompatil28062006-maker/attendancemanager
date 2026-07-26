@@ -299,7 +299,7 @@ def parse_pdf(bytes_data: bytes) -> pd.DataFrame:
                 subject_breakdown[sub["name"]] = {
                     "total": sub_tot,
                     "attended": sub_att,
-                    "percentage": sub_pct
+                    "percent": sub_pct
                 }
         
         parsed_data.append({
@@ -543,10 +543,6 @@ def parse_attendance(req: ParseAttendanceRequest):
         session_rows.append({
             "session_id": req.session_id,
             "prn": prn_norm,
-            "name": name,
-            "student_phone": student_phone,
-            "father_phone": father_phone,
-            "student_email_id": student_email,
             "overall_total": overall_total_val,
             "overall_attended": overall_attended_val,
             "overall_percent": overall_percent,
